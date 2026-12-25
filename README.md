@@ -1,54 +1,68 @@
-# CubeSat Flight Computer Simulator
+# CubeSat Onboard Computer (OBC) Simulator
 
-An RTOS-based spacecraft onboard computer simulator for learning real-time scheduling, command and telemetry protocols, operating modes, and fault management.
+Software-only simulation of a CubeSat flight computer built with **Zephyr RTOS** (`native_sim`) and **C**, developed on Windows with **WSL2 (Ubuntu 24.04)**.
 
-## Project goals
+## Architecture
 
-- Build a deterministic, testable flight-software architecture.
-- Model spacecraft subsystems as independent RTOS tasks.
-- Implement command, telemetry, acknowledgement, and fault packets.
-- Measure task timing, message latency, and recovery behavior.
-- Inject failures and verify autonomous transition to a safe state.
+- **Pure C portable core** (zero Zephyr dependencies, host-tested with ASan/UBSan):
+  - `src/protocol.h` / `src/protocol.c` — Custom binary framing with big-endian serialization and CRC-16/CCITT-FALSE (see [docs/PROTOCOL.md](docs/PROTOCOL.md)). *Not CCSDS-compliant.*
+  - `src/virtual_bus.h` / `src/virtual_bus.c` — Fixed-size ring buffer bus with deterministic loss, single-bit corruption, duplicate, and delay fault injection.
+  - `src/mission_sm.h` / `src/mission_sm.c` — Operating mode state machine (`BOOT`, `SAFE`, `NOMINAL`) with transition reasons and latched critical faults.
+  - `src/cmd_handler.h` / `src/cmd_handler.c` — Validates ground commands (`PING`, `GET_STATUS`, `SET_MODE`, `CLEAR_FAULTS`, `INJECT_FAULT`) and builds binary `ACK` packets.
+  - `src/fault_manager.h` / `src/fault_manager.c` — Evaluates low battery, overheating/invalid temperature, hung tasks, and comms faults.
+- **Zephyr RTOS application**:
+  - `src/health_monitor.h` / `src/health_monitor.c` — Priority-4 heartbeat monitor detecting hung tasks and reporting elapsed timeout.
+  - `src/main.c` — Integrates Power, Thermal, Telemetry, Health Monitor, Fault Manager, Virtual Bus, and Mission Manager.
+- **Automated Tests & Tooling**:
+  - Host C unit tests (`tests/test_protocol.c`, `tests/test_virtual_bus.c`, `tests/test_mission_sm.c`, `tests/test_cmd_and_fault.c`)
+  - **Zephyr Ztest RTOS suite** (`tests/ztest_obc/`)
+  - **Python Ground Station CLI** (`tools/gs_cli.py`)
+  - **CI** (`.github/workflows/ci.yml`) and **Final Report** (`docs/FINAL_REPORT.md`)
 
-## Planned platform
+## Build & Run (WSL2 Ubuntu 24.04)
 
-The primary implementation will use C with Zephyr's native simulator. The design will remain portable to an ARM Cortex-M board later.
+```bash
+source ~/zephyrproject/.venv/bin/activate
+export ZEPHYR_BASE=~/zephyrproject/zephyr
+export ZEPHYR_TOOLCHAIN_VARIANT=host
+cd ~/cubesat-obc-sim
 
-## First milestone: scheduler and health monitor
-
-The first working version will contain:
-
-- `MissionManagerTask`
-- `PowerMonitorTask`
-- `ThermalTask`
-- `TelemetryTask`
-- `FaultManagerTask`
-- `WatchdogTask`
-
-The health monitor will track task heartbeats and transition the spacecraft from `NOMINAL` to `SAFE` if a required task misses its deadline.
-
-## Operating modes
-
-```text
-BOOT -> SAFE -> NOMINAL
-             \-> COMMUNICATION
-             \-> LOW_POWER
-             \-> EMERGENCY
+west build -b native_sim .
+timeout 6s ./build/zephyr/zephyr.exe
 ```
 
-Every mode transition will have an explicit cause, timestamp, and telemetry event.
+## Run Zephyr Ztest Suite (inside `native_sim`)
 
-## Repository structure
-
-```text
-app/        Application and RTOS tasks
-protocol/   Packet definitions, encoder, decoder, CRC
-platform/   RTOS and simulator adapters
-tests/      Unit, integration, and fault-injection tests
-docs/       Architecture and protocol documentation
-tools/      Host-side test and telemetry utilities
+```bash
+west build -p always -b native_sim -d build_ztest tests/ztest_obc
+./build_ztest/zephyr/zephyr.exe
 ```
 
-## Engineering rule
+## Run Host C Unit Tests (ASan + UBSan) & Python CLI
 
-Every feature must have a failure case and a measurement. A task is not considered complete until its timing, error behavior, and tests are documented.
+```bash
+gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g \
+  src/protocol.c tests/test_protocol.c -o /tmp/test_protocol && /tmp/test_protocol
+
+gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g \
+  src/protocol.c src/virtual_bus.c tests/test_virtual_bus.c -o /tmp/test_virtual_bus && /tmp/test_virtual_bus
+
+gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g \
+  src/mission_sm.c tests/test_mission_sm.c -o /tmp/test_mission_sm && /tmp/test_mission_sm
+
+gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g \
+  src/mission_sm.c src/cmd_handler.c src/fault_manager.c tests/test_cmd_and_fault.c -o /tmp/test_cmd_and_fault && /tmp/test_cmd_and_fault
+
+python3 tools/gs_cli.py selftest
+```
+
+## Measured FDIR Timeline (`native_sim` Host Run)
+
+Note: timings on `native_sim` are host-dependent and reflect Zephyr's default 100 Hz (10 ms) system tick.
+
+| Event | Uptime | Delta |
+|-------|-------:|------:|
+| Last `thermal_task` heartbeat before simulated hang | `2060 ms` | — |
+| Health Monitor detects missed heartbeat (`> 2200 ms`) | `4500 ms` | `+2440 ms` |
+| Fault Manager latches `0x04` and transitions `NOMINAL -> SAFE` | `4610 ms` | `+110 ms` |
+| Binary `FAULT` frame decoded with valid CRC-16 | `5060 ms` | `+450 ms` |

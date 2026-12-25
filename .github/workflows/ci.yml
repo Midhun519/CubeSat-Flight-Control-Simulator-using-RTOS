@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and run all C unit tests with ASan + UBSan
+        run: |
+          gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g \
+            src/protocol.c tests/test_protocol.c -o /tmp/test_protocol
+          /tmp/test_protocol
+
+          gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g \
+            src/protocol.c src/virtual_bus.c tests/test_virtual_bus.c -o /tmp/test_virtual_bus
+          /tmp/test_virtual_bus
+
+          gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g \
+            src/mission_sm.c tests/test_mission_sm.c -o /tmp/test_mission_sm
+          /tmp/test_mission_sm
+
+          gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g \
+            src/mission_sm.c src/cmd_handler.c src/fault_manager.c tests/test_cmd_and_fault.c -o /tmp/test_cmd_and_fault
+          /tmp/test_cmd_and_fault
+
+      - name: Run Python Ground Station CLI self-test
+        run: python3 tools/gs_cli.py selftest
